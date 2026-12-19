@@ -295,14 +295,11 @@
   (gptel-make-ollama "Ollama"
     :host "localhost:11434"
     :stream t                        ; stream tokens as they arrive
-    :models '(qwen2.5:14b
-              deepseek-r1:14b
-              gemma3:12b
-              qwen2.5:32b))
+    :models '(gemma4:12b gpt-oss:20b))
 
   ;; Set defaults
   (setq gptel-backend (gptel-get-backend "Ollama")
-        gptel-model   'qwen2.5:14b
+        gptel-model   'gemma4:12b
         gptel-default-mode 'org-mode  ; chat buffers open as org files
 	gptel-default-buffer-name "*Ollama*"
         ;; Named system prompts — your "projects" equivalent
