@@ -296,7 +296,11 @@ Uses the global bibliography plus any #+bibliography: files in the buffer."
   (interactive)
   (unless (executable-find "pandoc")
     (user-error "Pandoc not found. Install pandoc for DOCX export"))
-  (let* ((org-file (buffer-file-name))
+  ;; Pandoc reads the file on disk, so save first.  The two-pane view uses
+  ;; indirect buffers, whose file belongs to the base buffer.
+  (let* ((base (or (buffer-base-buffer) (current-buffer)))
+         (org-file (or (buffer-file-name base)
+                       (user-error "Save this buffer to a file before exporting")))
          (docx-file (concat (file-name-sans-extension org-file) ".docx"))
          (ref-doc (nih-grant--pandoc-reference-doc))
          (cmd (concat "pandoc "
@@ -308,6 +312,8 @@ Uses the global bibliography plus any #+bibliography: files in the buffer."
                           (concat " --reference-doc=" (shell-quote-argument ref-doc))
                         "")
                       " -o " (shell-quote-argument docx-file))))
+    (with-current-buffer base
+      (when (buffer-modified-p) (save-buffer)))
     (message "Exporting to DOCX...")
     (if (zerop (call-process-shell-command cmd))
         (progn

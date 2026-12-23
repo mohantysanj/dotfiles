@@ -202,6 +202,15 @@
   (doom-themes-org-config))
 
 ;;;; ============================================================
+;;;;                    FILES AND SESSION MEMORY
+;;;; ============================================================
+
+(global-auto-revert-mode 1)  ; reload files changed on disk (e.g. by Sync)
+(savehist-mode 1)            ; minibuffer history
+(save-place-mode 1)          ; cursor position in each file
+(recentf-mode 1)             ; recent files, listed in C-x b
+
+;;;; ============================================================
 ;;;;                    COMPLETION FRAMEWORK
 ;;;; ============================================================
 
@@ -269,6 +278,16 @@
   :custom
   (visual-fill-column-width my/prose-width)
   (visual-fill-column-center-text t))
+
+;; Spell-check prose; M-$ corrects the word at point
+(use-package flyspell
+  :ensure nil
+  :if (or (executable-find "aspell") (executable-find "hunspell"))
+  :hook (org-mode . flyspell-mode)
+  :custom (flyspell-issue-message-flag nil)
+  :config
+  ;; Leave C-. to embark-act
+  (define-key flyspell-mode-map (kbd "C-.") nil))
 
 (use-package centered-cursor-mode
   :commands centered-cursor-mode)
