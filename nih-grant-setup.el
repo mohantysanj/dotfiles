@@ -109,11 +109,9 @@ Set to nil before final export for submission."
             ("Research Strategy" . 6)
             ("Introduction" . 1)))
     (k01 . (("Specific Aims" . 1)
-            ("Candidate Information and Goals for Career Development" . 12)
             ("Mentoring Plan" . 6)
             ("Introduction" . 1)))
     (k99 . (("Specific Aims" . 1)
-            ("Candidate Information and Goals for Career Development" . 12)
             ("Mentoring Plan" . 6)
             ("Introduction" . 1)))
     (f31 . (("Specific Aims" . 1)
@@ -125,6 +123,13 @@ Set to nil before final export for submission."
             ("Candidate's Goals, Preparedness, and Potential" . 3)
             ("Introduction" . 1))))
   "Page limits for different NIH grant types.")
+
+(defconst nih-grant-combined-limits
+  '((k01 . ((("Candidate Information and Goals for Career Development"
+              "Research Strategy") . 12)))
+    (k99 . ((("Candidate Information and Goals for Career Development"
+              "Research Strategy") . 12))))
+  "Page limits shared by several sections, as (HEADINGS . LIMIT) entries.")
 
 ;;;; ============================================================
 ;;;;                    FONT DETECTION
@@ -273,6 +278,19 @@ Set to nil before final export for submission."
     (when (file-exists-p ref-doc)
       ref-doc)))
 
+(defun nih-grant--pandoc-citation-args ()
+  "Return Pandoc arguments that format citations, or an empty string.
+Uses the global bibliography plus any #+bibliography: files in the buffer."
+  (require 'oc)
+  (let ((files (seq-filter #'file-readable-p (org-cite-list-bibliography-files))))
+    (if files
+        (concat " --citeproc"
+                (mapconcat (lambda (file)
+                             (concat " --bibliography="
+                                     (shell-quote-argument (expand-file-name file))))
+                           files ""))
+      "")))
+
 (defun nih-export-to-docx ()
   "Export current Org buffer to NIH-formatted DOCX via Pandoc."
   (interactive)
@@ -285,6 +303,7 @@ Set to nil before final export for submission."
                       (shell-quote-argument org-file)
                       " -f org -t docx"
                       " --wrap=none"
+                      (nih-grant--pandoc-citation-args)
                       (if ref-doc
                           (concat " --reference-doc=" (shell-quote-argument ref-doc))
                         "")
@@ -340,12 +359,44 @@ Open in Word/LibreOffice, set Arial 11pt and 0.5\" margins, then save." ref-doc)
                          (replace-regexp-in-string " *:[^:]+:$" "" heading))))
     (cdr (assoc clean-heading limits))))
 
+(defun nih-grant--combined-limit (heading)
+  "Return the (HEADINGS . LIMIT) entry covering HEADING, or nil."
+  (seq-find (lambda (entry) (member heading (car entry)))
+            (cdr (assoc nih-grant-type nih-grant-combined-limits))))
+
+(defun nih-grant--combined-pages (headings)
+  "Estimate the total pages used by all sections named in HEADINGS.
+Return nil if the buffer has none of them."
+  (let ((words 0) (found nil))
+    (org-with-wide-buffer
+     (org-map-entries
+      (lambda ()
+        (when (member (org-get-heading t t t t) headings)
+          (let ((end (save-excursion (org-end-of-subtree t t))))
+            (setq found t
+                  words (+ words (count-words (point) end))
+                  ;; Skip the subtree so nested matches aren't counted twice.
+                  org-map-continue-from end))))))
+    (when found
+      (/ (float words) nih-grant-words-per-page-with-figs))))
+
 (defun nih-check-page-limits ()
   "Check if current section exceeds NIH page limits."
   (interactive)
   (let* ((heading (org-get-heading t t t t))
+         (combined (nih-grant--combined-limit heading))
          (limit (nih-grant--get-section-limit heading)))
-    (if limit
+    (cond
+     (combined
+      (let* ((label (mapconcat #'identity (car combined) " + "))
+             (limit (cdr combined))
+             (pages (nih-grant--combined-pages (car combined))))
+        (if (> pages limit)
+            (message "WARNING: %s: %.2f pages (combined limit: %d) - OVER BY %.2f pages"
+                     label pages limit (- pages limit))
+          (message "OK: %s: %.2f pages (combined limit: %d) - %.2f pages remaining"
+                   label pages limit (- limit pages)))))
+     (limit
         (save-excursion
           (save-restriction
             (org-narrow-to-subtree)
@@ -355,8 +406,9 @@ Open in Word/LibreOffice, set Arial 11pt and 0.5\" margins, then save." ref-doc)
                   (message "WARNING: %s: %.2f pages (limit: %d) - OVER BY %.2f pages"
                            heading pages limit (- pages limit))
                 (message "OK: %s: %.2f pages (limit: %d) - %.2f pages remaining"
-                         heading pages limit (- limit pages))))))
-      (message "No page limit defined for '%s' in %s grants" heading nih-grant-type))))
+                         heading pages limit (- limit pages)))))))
+     (t
+      (message "No page limit defined for '%s' in %s grants" heading nih-grant-type)))))
 
 (defun nih-check-all-limits ()
   "Check page limits for all sections in the document."
@@ -377,6 +429,15 @@ Open in Word/LibreOffice, set Arial 11pt and 0.5\" margins, then save." ref-doc)
                  (when (> pages limit) (setq over-limit t))
                  (push (format "  %s: %.1f/%d pages [%s]" heading pages limit status)
                        results))))))))
+    (dolist (entry (cdr (assoc nih-grant-type nih-grant-combined-limits)))
+      (let ((pages (nih-grant--combined-pages (car entry)))
+            (limit (cdr entry)))
+        (when pages
+          (when (> pages limit) (setq over-limit t))
+          (push (format "  %s (combined): %.1f/%d pages [%s]"
+                        (mapconcat #'identity (car entry) " + ")
+                        pages limit (if (> pages limit) "OVER" "OK"))
+                results))))
     (message "=== %s Page Limit Check ===\n%s\n%s"
              (upcase (symbol-name nih-grant-type))
              (mapconcat #'identity (nreverse results) "\n")
