@@ -304,9 +304,13 @@
   (setq writeroom-width my/prose-width
         writeroom-mode-line t)
   :hook
-  ((writeroom-mode . mixed-pitch-mode)
-   (writeroom-mode . centered-cursor-mode)
-   (writeroom-mode . wc-mode)))
+  ;; writeroom-mode-hook also runs on exit, so use the enable/disable hooks
+  ((writeroom-mode-enable  . mixed-pitch-mode)
+   (writeroom-mode-enable  . centered-cursor-mode)
+   (writeroom-mode-enable  . wc-mode)
+   (writeroom-mode-disable . (lambda ()
+                               (centered-cursor-mode -1)
+                               (wc-mode -1)))))
 
 (use-package logos
   :after org
@@ -327,7 +331,7 @@
 (use-package org
   :ensure nil  ;; Built-in; don't pull from ELPA (avoids version conflicts)
   :custom
-  (org-todo-keywords '((sequence "TOREAD(t)" "READING(r)" "PAUSED(p@)" "ABORTED(a@)" "TODO(o)" "|" "DONE(d)")))
+  (org-todo-keywords '((sequence "TOREAD(t)" "READING(r)" "PAUSED(p@)" "TODO(o)" "|" "DONE(d)" "ABORTED(a@)")))
   (org-hide-leading-stars t)
   (org-hide-emphasis-markers t)
   (org-directory my/org-directory)
@@ -395,10 +399,11 @@
   (denote-known-keywords '("research" "books"))
   (denote-templates
    '((research . "* What it shows\n\n* For my work\n\n* Next action\n\n")
-     (book     . "* Summary\n\n* Key ideas worth keeping\n\n* How it changes my thinking\n\n*What does this connect to if anything\n\n"))))
+     (book     . "* Summary\n\n* Key ideas worth keeping\n\n* How it changes my thinking\n\n* What does this connect to if anything\n\n"))))
 
 (use-package consult-denote
-  :after (consult denote)
+  :after denote
+  :demand t  ; bind keys at startup; this loads consult too
   :bind
   (("C-c n f" . consult-denote-find)
    ("C-c n g" . consult-denote-grep))
