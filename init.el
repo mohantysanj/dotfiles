@@ -535,7 +535,9 @@
             (org-content)
             (display-line-numbers-mode -1)
             (setq-local cursor-type 'bar)
-            (setq-local mode-line-format '(" BINDER  " (:eval (abbreviate-file-name buffer-file-name))))
+            (setq-local mode-line-format '(" BINDER  " (:eval (let ((base (or (buffer-base-buffer) (current-buffer))))
+                                                         (abbreviate-file-name
+                                                          (or (buffer-file-name base) (buffer-name base)))))))
             (face-remap-add-relative 'default :height 0.9)
             (use-local-map (my/scrivener-setup-binder-map))
             (add-hook 'post-command-hook #'my/org-scrivener-sync-debounced nil t))
