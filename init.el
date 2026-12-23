@@ -260,7 +260,7 @@
 (use-package org
   :ensure nil  ;; Built-in; don't pull from ELPA (avoids version conflicts)
   :custom
-  (org-todo-keywords '((sequence "TOREAD" "READING(r)" "PAUSED(p@)" "ABORTED(a@)" "|" "DONE")))
+  (org-todo-keywords '((sequence "TOREAD(t)" "READING(r)" "PAUSED(p@)" "ABORTED(a@)" "TODO(o)" "|" "DONE(d)")))
   (org-directory my/org-directory)
   (org-agenda-files (list my/org-directory))
   (org-cite-global-bibliography (list my/bibliography-file))
@@ -288,7 +288,7 @@
 
 (use-package gptel
   :ensure t
-  :bind (("C-c g" . gptel)          ; open chat buffer
+  :bind (("C-c o" . gptel)          ; open chat buffer (C-c g is the NIH prefix in Org)
          ("C-c G" . gptel-send))    ; send region or buffer
   :config
   ;; Register Ollama as a backend
@@ -440,7 +440,6 @@
 ;; Declare org functions for byte-compiler
 (declare-function org-at-heading-p "org")
 (declare-function org-get-heading "org")
-(declare-function org-heading-components "org")
 (declare-function org-narrow-to-subtree "org")
 (declare-function org-fold-show-entry "org-fold")
 (declare-function org-show-entry "org")
@@ -460,21 +459,18 @@
              (org-at-heading-p)
              my/scrivener-prose-window
              (window-live-p my/scrivener-prose-window))
-    (let* ((heading (org-get-heading t t t t))
-           (level (car (org-heading-components))))
-      (when heading
-        (with-selected-window my/scrivener-prose-window
-          (widen)
-          (goto-char (point-min))
-          (let ((search-re (concat "^" (make-string level ?*) " " (regexp-quote heading))))
-            (when (re-search-forward search-re nil t)
-              (org-narrow-to-subtree)
-              (if (fboundp 'org-fold-show-entry)
-                  (org-fold-show-entry)
-                (with-no-warnings (org-show-entry)))
-              (recenter-top-bottom 0)
-              (unless (bound-and-true-p centered-cursor-mode)
-                (centered-cursor-mode 1)))))))))
+    ;; Both panes are indirect clones of one buffer, so positions match exactly.
+    (let ((pos (line-beginning-position)))
+      (with-selected-window my/scrivener-prose-window
+        (widen)
+        (goto-char pos)
+        (org-narrow-to-subtree)
+        (if (fboundp 'org-fold-show-entry)
+            (org-fold-show-entry)
+          (with-no-warnings (org-show-entry)))
+        (recenter-top-bottom 0)
+        (unless (bound-and-true-p centered-cursor-mode)
+          (centered-cursor-mode 1))))))
 
 (defun my/org-scrivener-sync-debounced ()
   "Debounced version of sync to avoid excessive updates."

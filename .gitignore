@@ -6,3 +6,6 @@ bookmarks~
 custom.el
 *.elc
 .claude/
+eshell/
+transient/
+*~
