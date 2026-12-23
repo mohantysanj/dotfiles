@@ -110,8 +110,8 @@
 (global-visual-line-mode t)
 
 ;; Frame configuration — fullscreen applied after init to avoid WM race on width
-(setq initial-frame-alist '((top . 1) (width . 85)))
-(setq default-frame-alist '((top . 1) (width . 85)))
+(setq initial-frame-alist '((top . 1) (width . 85) (internal-border-width . 40)))
+(setq default-frame-alist '((top . 1) (width . 85) (internal-border-width . 40)))
 
 ;; Center frame horizontally on the display
 (defun my/center-frame (&optional frame)
@@ -128,20 +128,20 @@
 (defun my/set-fonts ()
   "Set fonts with fallbacks for different systems."
   (when (display-graphic-p)
-    ;; Try preferred fonts, fall back to defaults
-    (let ((preferred-fonts '("Inter" "SF Pro Text" "Helvetica Neue" "Arial" "DejaVu Sans")))
-      (cl-loop for font in preferred-fonts
-               when (member font (font-family-list))
-               do (progn
-                    (set-face-attribute 'default nil :family font :height 140)
-                    (set-face-attribute 'variable-pitch nil :family font :height 1.0)
-                    (cl-return))))
-    ;; Fixed pitch - try common monospace fonts
+    ;; Monospace is the default so code and columns line up; mixed-pitch-mode
+    ;; switches prose buffers to the variable-pitch font.
     (let ((mono-fonts '("JetBrains Mono" "Fira Code" "Source Code Pro" "Consolas" "DejaVu Sans Mono" "Monospace")))
       (cl-loop for font in mono-fonts
                when (member font (font-family-list))
                do (progn
+                    (set-face-attribute 'default nil :family font :height 140)
                     (set-face-attribute 'fixed-pitch nil :family font :height 1.0)
+                    (cl-return))))
+    (let ((prose-fonts '("Inter" "SF Pro Text" "Helvetica Neue" "Arial" "DejaVu Sans")))
+      (cl-loop for font in prose-fonts
+               when (member font (font-family-list))
+               do (progn
+                    (set-face-attribute 'variable-pitch nil :family font :height 1.0)
                     (cl-return))))))
 
 ;; Set fonts, center, and apply full height after init (daemon mode compatible).
@@ -165,10 +165,40 @@
                 (select-frame-set-input-focus (selected-frame))))
             t))
 
-;; Theme: modus-vivendi is built-in from Emacs 28+; install from MELPA on older versions
+;; Themes: dark Gruvbox by default, warm light Modus for daytime (F5 switches)
+(defvar my/dark-theme 'doom-gruvbox)
+(defvar my/light-theme 'modus-operandi-tinted)
+
+(defun my/scale-org-headings ()
+  "Make the top Org headings slightly larger than body text."
+  (when (facep 'org-level-1)
+    (set-face-attribute 'org-level-1 nil :height 1.3)
+    (set-face-attribute 'org-level-2 nil :height 1.15)
+    (set-face-attribute 'org-level-3 nil :height 1.05)))
+
+(defun my/load-theme (theme)
+  "Load THEME on its own and reapply fringe color and heading sizes."
+  (mapc #'disable-theme custom-enabled-themes)
+  (load-theme theme :no-confirm)
+  ;; Blend the fringes into the padding around the text.
+  (set-face-attribute 'fringe nil :background (face-background 'default))
+  (my/scale-org-headings))
+
+(defun my/toggle-theme ()
+  "Switch between the dark and light themes."
+  (interactive)
+  (my/load-theme (if (memq my/dark-theme custom-enabled-themes)
+                     my/light-theme
+                   my/dark-theme)))
+
+(global-set-key (kbd "<f5>") #'my/toggle-theme)
+(with-eval-after-load 'org (my/scale-org-headings))
+
+(use-package modus-themes :defer t)
+
 (use-package doom-themes
   :config
-  (load-theme 'doom-gruvbox :no-confirm)
+  (my/load-theme my/dark-theme)
   (doom-themes-org-config))
 
 ;;;; ============================================================
@@ -228,6 +258,18 @@
 (use-package mixed-pitch
   :hook (org-mode . mixed-pitch-mode))
 
+;; Measured in monospace columns; proportional prose fits more characters per line.
+(defcustom my/prose-width 62
+  "Width of the text column in Org and writeroom buffers."
+  :type 'integer
+  :group 'convenience)
+
+(use-package visual-fill-column
+  :hook (org-mode . visual-fill-column-mode)
+  :custom
+  (visual-fill-column-width my/prose-width)
+  (visual-fill-column-center-text t))
+
 (use-package centered-cursor-mode
   :commands centered-cursor-mode)
 
@@ -240,7 +282,7 @@
 (use-package writeroom-mode
   :bind ("C-c z" . writeroom-mode)
   :config
-  (setq writeroom-width 70
+  (setq writeroom-width my/prose-width
         writeroom-mode-line t)
   :hook
   ((writeroom-mode . mixed-pitch-mode)
@@ -267,6 +309,8 @@
   :ensure nil  ;; Built-in; don't pull from ELPA (avoids version conflicts)
   :custom
   (org-todo-keywords '((sequence "TOREAD(t)" "READING(r)" "PAUSED(p@)" "ABORTED(a@)" "TODO(o)" "|" "DONE(d)")))
+  (org-hide-leading-stars t)
+  (org-hide-emphasis-markers t)
   (org-directory my/org-directory)
   (org-agenda-files (list my/org-directory))
   (org-cite-global-bibliography (list my/bibliography-file))
@@ -540,6 +584,7 @@
             (org-overview)
             (org-content)
             (display-line-numbers-mode -1)
+            (visual-fill-column-mode -1)
             (setq-local cursor-type 'bar)
             (setq-local mode-line-format '(" BINDER  " (:eval (let ((base (or (buffer-base-buffer) (current-buffer))))
                                                          (abbreviate-file-name
@@ -554,7 +599,7 @@
         (set-window-buffer right-win prose-buf)
         (with-current-buffer prose-buf
           (setq-local writeroom-maximize-window nil)
-          (setq-local writeroom-width 70)
+          (setq-local writeroom-width my/prose-width)
           (writeroom-mode 1))
 
         ;; Initial heading
