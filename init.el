@@ -157,7 +157,13 @@
   (add-hook 'after-init-hook #'my/set-fonts)
   (add-hook 'after-init-hook #'my/center-frame t)
   (add-hook 'after-init-hook
-            (lambda () (set-frame-parameter nil 'fullscreen 'fullheight))))
+            (lambda () (set-frame-parameter nil 'fullscreen 'fullheight)))
+  ;; Cinnamon doesn't focus new Emacs windows, so ask for focus once startup is done.
+  (add-hook 'window-setup-hook
+            (lambda ()
+              (when (display-graphic-p)
+                (select-frame-set-input-focus (selected-frame))))
+            t))
 
 ;; Theme: modus-vivendi is built-in from Emacs 28+; install from MELPA on older versions
 (use-package doom-themes
