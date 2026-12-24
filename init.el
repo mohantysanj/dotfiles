@@ -361,25 +361,61 @@
 
 (use-package gptel
   :ensure t
-  :bind (("C-c o" . gptel)          ; open chat buffer (C-c g is the NIH prefix in Org)
-         ("C-c G" . gptel-send))    ; send region or buffer
+  :bind (("C-c o" . my/ollama-chat) ; open chat buffer (C-c g is the NIH prefix in Org)
+         ("C-c G" . gptel-send)     ; send region or buffer (C-u first for the menu)
+         ("C-c R" . gptel-rewrite)) ; revise the selected text
   :config
   ;; Register Ollama as a backend
   (gptel-make-ollama "Ollama"
     :host "localhost:11434"
     :stream t                        ; stream tokens as they arrive
+    :request-params '(:keep_alive "2h") ; stay loaded while idle; loading is slow
     :models '(gemma4:12b gpt-oss:20b))
 
   ;; Set defaults
   (setq gptel-backend (gptel-get-backend "Ollama")
         gptel-model   'gemma4:12b
         gptel-default-mode 'org-mode  ; chat buffers open as org files
-	gptel-default-buffer-name "*Ollama*"
-        ;; Named system prompts — your "projects" equivalent
-        gptel-directives
-        '((default . "You are a helpful assistant. Be concise and precise.")
-          (grant   . "You are helping write NIH grant applications. Use standard scientific conventions. Be precise about claims and flag where evidence is needed.")
-          (writing . "You are a writing assistant for academic biomedical writing. Improve clarity and flow without changing meaning or adding claims."))))
+        gptel-include-reasoning "*gptel-reasoning*") ; keep thinking out of the text
+
+  (defun my/ollama-chat ()
+    "Open the Ollama chat, starting a new one with any selected text."
+    (interactive)
+    (gptel "*Ollama*" nil
+           (and (use-region-p)
+                (buffer-substring (region-beginning) (region-end)))
+           t))
+
+  ;; Follow the answer as it arrives, then move to the next prompt
+  (add-hook 'gptel-post-stream-hook #'gptel-auto-scroll)
+  (add-hook 'gptel-post-response-functions #'gptel-end-of-response)
+
+  (defun my/gptel-rewrite-style ()
+    "Style rules for rewriting prose.  Code keeps gptel's own prompt."
+    (unless (derived-mode-p 'prog-mode)
+      "You are a light-touch editor. Follow my instruction and return only the revised text, with no commentary. Keep my wording where possible. Do not change meaning or add claims. Use plain sentences. No em dashes or rhetorical flourishes. Preserve citations and Org markup exactly."))
+  (add-hook 'gptel-rewrite-directives-hook #'my/gptel-rewrite-style)
+
+  ;; Start every prompt with core.md, read fresh each time so edits apply at once
+  (defun my/gptel-with-core (prompt)
+    "Return a function that puts core.md in front of PROMPT."
+    (lambda ()
+      (let ((core (expand-file-name "~/projects/me/core.md")))
+        (if (file-readable-p core)
+            (concat (with-temp-buffer
+                      (insert-file-contents core)
+                      (buffer-string))
+                    "\n\n# Your task\n\n" prompt)
+          (message "gptel: core.md not found, continuing without it")
+          prompt))))
+
+  ;; Named system prompts — your "projects" equivalent
+  (setq gptel-directives
+        `((default . ,(my/gptel-with-core "You are a helpful assistant. Be concise and precise."))
+          (grant   . ,(my/gptel-with-core "You are helping with NIH grant applications. Use standard scientific conventions. Be precise about claims and flag where evidence is needed."))
+          (writing . ,(my/gptel-with-core "You are a writing assistant for academic biomedical writing. Improve clarity and flow without changing meaning or adding claims."))))
+  ;; Use the default prompt above in new chats
+  (setq-default gptel--system-message (alist-get 'default gptel-directives)))
 ;;;; ============================================================
 ;;;;                    RESEARCH & KNOWLEDGE MANAGEMENT
 ;;;; ============================================================
