@@ -113,6 +113,19 @@
 (setq initial-frame-alist '((top . 1) (width . 85) (internal-border-width . 40)))
 (setq default-frame-alist '((top . 1) (width . 85) (internal-border-width . 40)))
 
+;; WSL's window layer ignores `fullheight', so frames there are maximized instead.
+(defconst my/wsl-p
+  (and (eq system-type 'gnu/linux)
+       (string-match-p "[Mm]icrosoft" (or operating-system-release "")))
+  "Non-nil when Emacs is running under WSL.")
+
+(defun my/size-frame (&optional frame)
+  "Maximize FRAME on WSL; elsewhere center it and use the full height."
+  (if my/wsl-p
+      (set-frame-parameter frame 'fullscreen 'maximized)
+    (my/center-frame frame)
+    (set-frame-parameter frame 'fullscreen 'fullheight)))
+
 ;; Center frame horizontally on the display
 (defun my/center-frame (&optional frame)
   "Center FRAME (or current frame) horizontally on the display."
@@ -152,12 +165,10 @@
               (lambda (frame)
                 (with-selected-frame frame
                   (my/set-fonts)
-                  (my/center-frame frame)
-                  (set-frame-parameter frame 'fullscreen 'fullheight))))
+                  (my/size-frame frame))))
   (add-hook 'after-init-hook #'my/set-fonts)
-  (add-hook 'after-init-hook #'my/center-frame t)
-  (add-hook 'after-init-hook
-            (lambda () (set-frame-parameter nil 'fullscreen 'fullheight)))
+  ;; On WSL, wait until fonts are set and the window is up before maximizing.
+  (add-hook (if my/wsl-p 'window-setup-hook 'after-init-hook) #'my/size-frame t)
   ;; Cinnamon doesn't focus new Emacs windows, so ask for focus once startup is done.
   (add-hook 'window-setup-hook
             (lambda ()
