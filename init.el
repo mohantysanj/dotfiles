@@ -556,6 +556,8 @@
 (defvar my/scrivener-sync-timer nil)
 (defvar my/scrivener-prose-window nil)
 (defvar my/scrivener-outline-window nil)
+(defvar my/scrivener-prose-buffer nil)
+(defvar my/scrivener-outline-buffer nil)
 (defvar my/scrivener-binder-map nil)
 
 ;; Declare org functions for byte-compiler
@@ -564,6 +566,9 @@
 (declare-function org-narrow-to-subtree "org")
 (declare-function org-fold-show-entry "org-fold")
 (declare-function org-show-entry "org")
+(declare-function outline-hide-entry "outline")
+(declare-function org-edit-headline "org")
+(declare-function org-insert-heading-respect-content "org")
 (declare-function org-next-visible-heading "org")
 (declare-function org-previous-visible-heading "org")
 (declare-function org-forward-heading-same-level "org")
@@ -608,11 +613,35 @@
     (my/org-scrivener-sync)))
 
 (defun my/scrivener-section-word-count ()
-  "Show word count for current narrowed section."
+  "Show the word count of the text in the prose pane."
   (interactive)
-  (if (buffer-narrowed-p)
-      (message "Section: %d words" (count-words (point-min) (point-max)))
-    (message "Buffer is not narrowed to a section.")))
+  (unless (buffer-live-p my/scrivener-prose-buffer)
+    (user-error "Not in Scrivener view"))
+  (my/scrivener-goto-heading)  ; catch up if the delayed sync hasn't run yet
+  (with-current-buffer my/scrivener-prose-buffer
+    (message "%s: %d words"
+             (if (buffer-narrowed-p) "Section" "Whole file")
+             (count-words (point-min) (point-max)))))
+
+(defun my/scrivener-count-all-words (&rest _)
+  "Count words in the whole file, so the goal survives changing sections."
+  (save-restriction
+    (widen)
+    (count-words (point-min) (point-max))))
+
+;; Plain letters are commands in the binder, so titles are typed in the minibuffer.
+(defun my/scrivener-rename-section ()
+  "Rename the section at point."
+  (interactive)
+  (org-edit-headline (read-string "Rename: " (org-get-heading t t t t)))
+  (beginning-of-line))
+
+(defun my/scrivener-new-section (title)
+  "Add a section called TITLE after the current one, at the same level."
+  (interactive "sNew section: ")
+  (org-insert-heading-respect-content)
+  (insert title)
+  (beginning-of-line))
 
 (defun my/scrivener-setup-binder-map ()
   "Initialize the binder keymap after org-mode is available."
@@ -620,14 +649,84 @@
   (unless my/scrivener-binder-map
     (setq my/scrivener-binder-map (make-sparse-keymap))
     (set-keymap-parent my/scrivener-binder-map org-mode-map)
+    ;; Stop stray typing here from editing the manuscript.
+    (suppress-keymap my/scrivener-binder-map t)
+    (dolist (key '("DEL" "<delete>" "<deletechar>" "|"))
+      (define-key my/scrivener-binder-map (kbd key) #'undefined))
     (define-key my/scrivener-binder-map (kbd "RET") #'my/scrivener-goto-heading)
     (define-key my/scrivener-binder-map (kbd "n") #'org-next-visible-heading)
     (define-key my/scrivener-binder-map (kbd "p") #'org-previous-visible-heading)
     (define-key my/scrivener-binder-map (kbd "u") #'outline-up-heading)
     (define-key my/scrivener-binder-map (kbd "f") #'org-forward-heading-same-level)
     (define-key my/scrivener-binder-map (kbd "b") #'org-backward-heading-same-level)
-    (define-key my/scrivener-binder-map (kbd "w") #'my/scrivener-section-word-count))
+    (define-key my/scrivener-binder-map (kbd "w") #'my/scrivener-section-word-count)
+    (define-key my/scrivener-binder-map (kbd "r") #'my/scrivener-rename-section)
+    (define-key my/scrivener-binder-map (kbd "a") #'my/scrivener-new-section))
   my/scrivener-binder-map)
+
+(defvar-local my/scrivener-last-tick nil
+  "Buffer modification count when the outline was last refolded.")
+
+;; The panes share text but fold separately, so new text would show in the binder.
+(defun my/scrivener-hide-body-in-outline ()
+  "Keep the section being written folded in the outline pane."
+  (let ((tick (buffer-chars-modified-tick))
+        (pos (point)))
+    (unless (eql tick my/scrivener-last-tick)
+      (setq my/scrivener-last-tick tick)
+      (when (buffer-live-p my/scrivener-outline-buffer)
+        (with-current-buffer my/scrivener-outline-buffer
+          (save-excursion
+            (save-restriction
+              (widen)
+              (goto-char pos)
+              ;; Search the text, since Org's cache can be stale in shared buffers.
+              ;; Text above the first heading has no heading to fold under.
+              (end-of-line)
+              (when (re-search-backward "^\\*+ " nil t)
+                (outline-hide-entry)))))))))
+
+;; `C-x 1' and similar can close a pane, so clean up by buffer, not by window.
+(defun my/scrivener-kill-panes ()
+  "Kill both pane buffers and forget the view's state."
+  (when my/scrivener-sync-timer
+    (cancel-timer my/scrivener-sync-timer))
+  (when (buffer-live-p my/scrivener-prose-buffer)
+    (with-current-buffer my/scrivener-prose-buffer
+      (when (bound-and-true-p writeroom-mode)
+        (writeroom-mode -1))))
+  (dolist (buf (list my/scrivener-outline-buffer my/scrivener-prose-buffer))
+    (when (buffer-live-p buf)
+      (kill-buffer buf)))
+  (setq my/scrivener-sync-timer nil
+        my/scrivener-outline-buffer nil
+        my/scrivener-prose-buffer nil
+        my/scrivener-outline-window nil
+        my/scrivener-prose-window nil))
+
+(defun my/scrivener-toggle-binder ()
+  "Hide the outline pane, or bring it back at the section being written."
+  (interactive)
+  (unless (and (buffer-live-p my/scrivener-outline-buffer)
+               (buffer-live-p my/scrivener-prose-buffer))
+    (user-error "Not in Scrivener view"))
+  ;; Find the prose pane again if its window was closed or reused.
+  (unless (and (window-live-p my/scrivener-prose-window)
+               (eq (window-buffer my/scrivener-prose-window)
+                   my/scrivener-prose-buffer))
+    (setq my/scrivener-prose-window
+          (or (get-buffer-window my/scrivener-prose-buffer)
+              (display-buffer my/scrivener-prose-buffer))))
+  (select-window my/scrivener-prose-window)
+  (if (window-live-p my/scrivener-outline-window)
+      (delete-window my/scrivener-outline-window)
+    (let ((pos (with-current-buffer my/scrivener-prose-buffer (point-min)))
+          (width (truncate (* (window-total-width) my/scrivener-binder-width))))
+      (setq my/scrivener-outline-window
+            (split-window my/scrivener-prose-window (- width) 'left))
+      (set-window-buffer my/scrivener-outline-window my/scrivener-outline-buffer)
+      (set-window-point my/scrivener-outline-window pos)
+      (set-window-dedicated-p my/scrivener-outline-window t))))
 
 (defun my/scrivener-enable ()
   "Enable Scrivener two-pane view."
@@ -636,6 +735,7 @@
     (user-error "Scrivener view only works in Org buffers"))
   (when (buffer-base-buffer)
     (user-error "Already in an indirect buffer"))
+  (my/scrivener-kill-panes)
 
   (let ((base-name (buffer-name)))
     (setq my/scrivener-saved-window-config (current-window-configuration))
@@ -646,7 +746,9 @@
              (right-win (split-window-right
                          (truncate (* (window-total-width) my/scrivener-binder-width)))))
         (setq my/scrivener-outline-window left-win
-              my/scrivener-prose-window right-win)
+              my/scrivener-prose-window right-win
+              my/scrivener-outline-buffer outline-buf
+              my/scrivener-prose-buffer prose-buf)
 
         ;; Setup binder (left)
         (set-window-buffer left-win outline-buf)
@@ -671,57 +773,42 @@
         (with-current-buffer prose-buf
           (setq-local writeroom-maximize-window nil)
           (setq-local writeroom-width my/prose-width)
-          (writeroom-mode 1))
+          (setq-local wc-count-words-function #'my/scrivener-count-all-words)
+          (writeroom-mode 1)
+          (setq-local mode-line-format
+                      '((:eval (if (buffer-modified-p) " Unsaved " " Saved "))
+                        (:eval (bound-and-true-p wc-buffer-stats))))
+          (add-hook 'post-command-hook #'my/scrivener-hide-body-in-outline nil t)
 
-        ;; Initial heading
-        (widen)
-        (goto-char (point-min))
-        (let ((heading-re (concat "^\\* " (regexp-quote my/scrivener-default-heading))))
-          (if (re-search-forward heading-re nil t)
-              (org-narrow-to-subtree)
-            (message "Heading '* %s' not found." my/scrivener-default-heading)))
+          ;; Initial heading
+          (widen)
+          (goto-char (point-min))
+          (let ((heading-re (concat "^\\* " (regexp-quote my/scrivener-default-heading))))
+            (if (re-search-forward heading-re nil t)
+                (org-narrow-to-subtree)
+              (message "Heading '* %s' not found." my/scrivener-default-heading))))
 
         (run-with-idle-timer 0.1 nil
                              (lambda ()
                                (when (window-live-p my/scrivener-prose-window)
                                  (with-selected-window my/scrivener-prose-window
                                    (centered-cursor-mode 1)))))
-        (message "Scrivener view: n/p=navigate, RET=sync, w=word count")))))
+        (message "Scrivener view: n/p=navigate, a=add, r=rename, w=word count, C-c b=hide/show")))))
 
 (defun my/scrivener-disable ()
   "Disable Scrivener view and restore previous window configuration."
-  (unless (or (and my/scrivener-outline-window
-                   (window-live-p my/scrivener-outline-window))
-              (and my/scrivener-prose-window
-                   (window-live-p my/scrivener-prose-window)))
-    (user-error "Not in Scrivener view"))
-  (let* ((out-buf (and my/scrivener-outline-window
-                       (window-live-p my/scrivener-outline-window)
-                       (window-buffer my/scrivener-outline-window)))
-         (pro-buf (and my/scrivener-prose-window
-                       (window-live-p my/scrivener-prose-window)
-                       (window-buffer my/scrivener-prose-window)))
-         (base-name (and out-buf
-                         (replace-regexp-in-string "-outline$" ""
-                                                   (buffer-name out-buf))))
-         (base-buf (and base-name (get-buffer base-name)))
-         (saved-config my/scrivener-saved-window-config))
-    (when my/scrivener-sync-timer
-      (cancel-timer my/scrivener-sync-timer)
-      (setq my/scrivener-sync-timer nil))
-    (setq my/scrivener-outline-window nil
-          my/scrivener-prose-window nil
-          my/scrivener-saved-window-config nil)
-    (when pro-buf
-      (with-current-buffer pro-buf
-        (when (bound-and-true-p writeroom-mode)
-          (writeroom-mode -1))))
+  (let ((base-buf (and (buffer-live-p my/scrivener-prose-buffer)
+                       (buffer-base-buffer my/scrivener-prose-buffer)))
+        (saved-config my/scrivener-saved-window-config))
+    (unless base-buf
+      (setq base-buf (and (buffer-live-p my/scrivener-outline-buffer)
+                          (buffer-base-buffer my/scrivener-outline-buffer))))
+    (setq my/scrivener-saved-window-config nil)
     (if saved-config
         (set-window-configuration saved-config)
       (delete-other-windows)
       (when base-buf (switch-to-buffer base-buf)))
-    (when out-buf (kill-buffer out-buf))
-    (when pro-buf (kill-buffer pro-buf))
+    (my/scrivener-kill-panes)
     (when base-buf
       (with-current-buffer base-buf (widen)))
     (message "Exited Scrivener view.")))
@@ -737,12 +824,14 @@
 (defun my/org-scrivener-view ()
   "Toggle Scrivener two-pane view."
   (interactive)
-  (if (string-match-p "-outline$\\|-prose$" (buffer-name))
+  (if (or (buffer-live-p my/scrivener-outline-buffer)
+          (buffer-live-p my/scrivener-prose-buffer))
       (my/scrivener-mode -1)
     (my/scrivener-mode 1)))
 
 (with-eval-after-load 'org
-  (define-key org-mode-map (kbd "C-c s") #'my/org-scrivener-view))
+  (define-key org-mode-map (kbd "C-c s") #'my/org-scrivener-view)
+  (define-key org-mode-map (kbd "C-c b") #'my/scrivener-toggle-binder))
 
 ;;;; ============================================================
 ;;;;                    CUSTOM FILE (KEEP SETTINGS SEPARATE)
